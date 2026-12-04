@@ -35,14 +35,21 @@ def publication_dt(row: NotionPostRow, tz_name: str) -> datetime | None:
     return notion_date_to_datetime(row.publication, tz_name)
 
 
-def metricool_fetch_window_for_confirm(settings: Settings) -> tuple[datetime, datetime]:
-    """7 days back → +1 day (Bogotá), per spec."""
-    from metricool_sync_posts.timeutil import now_in
+def metricool_fetch_window_for_confirm(
+    settings: Settings, *, now: datetime | None = None
+) -> tuple[datetime, datetime]:
+    """Same calendar span as the Notion Programado query (±publication_window_days).
 
-    now = now_in(settings.timezone)
-    start = now - timedelta(days=7)
-    end = now + timedelta(days=1)
-    return start, end
+    Confirm used to ask Metricool only through tomorrow (now+1 day). Pieces
+    scheduled further ahead were inside the Notion window, missing from this
+    response, and reported as absent even when Metricool already had them.
+    """
+    from metricool_sync_posts.timeutil import now_in, publication_window
+
+    moment = now if now is not None else now_in(settings.timezone)
+    return publication_window(
+        moment.date(), settings.timezone, settings.publication_window_days
+    )
 
 
 def metricool_fetch_window_for_sync(settings: Settings) -> tuple[datetime, datetime]:
