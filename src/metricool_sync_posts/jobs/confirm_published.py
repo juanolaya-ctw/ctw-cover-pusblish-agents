@@ -31,7 +31,7 @@ from metricool_sync_posts.notion.client import NotionRepository
 from metricool_sync_posts.slack.dedupe import DedupeStore
 from metricool_sync_posts.slack.digest import SlackDigest
 from metricool_sync_posts.slack.notify import notify_slack
-from metricool_sync_posts.timeutil import now_in, publication_window
+from metricool_sync_posts.timeutil import now_in
 
 logger = logging.getLogger(__name__)
 
@@ -121,17 +121,16 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
             "(solo avisos nuevos o que cambiaron)"
         ),
     )
-    center = now.date()
-    win_start, win_end = publication_window(
-        center, settings.timezone, settings.publication_window_days
-    )
+    # One window for both reads. Notion Programado is ±publication_window_days;
+    # Metricool must cover that same span or a post dated 2+ days ahead looks
+    # missing and the alert tells the team to send it back to Aprobado.
+    win_start, win_end = metricool_fetch_window_for_confirm(settings, now=now)
     rows = notion.fetch_scheduled_in_window(
         win_start, win_end, limit=settings.confirm_max_per_run
     )
     stats["queried"] = len(rows)
 
-    mc_start, mc_end = metricool_fetch_window_for_confirm(settings)
-    mc_posts = metricool.get_scheduled_posts(mc_start, mc_end, extended_range=True)
+    mc_posts = metricool.get_scheduled_posts(win_start, win_end, extended_range=True)
     logger.info("Loaded %s Metricool posts for matching", len(mc_posts))
 
     for row in rows:
@@ -163,6 +162,21 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
                     window_days=settings.publication_window_days,
                 )
             if not match:
+                if pub < win_start or pub > win_end:
+                    # Absence is not evidence outside the posts we actually
+                    # loaded. Reporting it would advise moving a future piece
+                    # back to Aprobado, and the next schedule run would
+                    # create a second Metricool post.
+                    logger.info(
+                        "No Metricool match for %s; publication %s is outside "
+                        "the fetched window %s–%s; not reporting it as missing",
+                        row.page_id,
+                        pub,
+                        win_start,
+                        win_end,
+                    )
+                    stats["skipped"] += 1
+                    continue
                 if pub <= now - _VANISHED_GRACE:
                     # No confident match: never mark Publicado blindly. The piece
                     # may never have been published (Oct 2026 audit: SpaceX).
