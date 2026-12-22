@@ -14,7 +14,7 @@ from metricool_sync_posts.jobs.schedule import (
 def test_default_excludes_newsletter_and_ig_nico():
     default = Settings.model_fields["schedule_exclude_channels"].default
     assert "Newsletter" in default
-    assert "IG Nico" in default
+    assert "IG Nico" not in default
     s = Settings(
         NOTION_TOKEN="x",
         NOTION_DATABASE_ID="y",
@@ -22,7 +22,8 @@ def test_default_excludes_newsletter_and_ig_nico():
         METRICOOL_USER_ID="1",
     )
     assert "Newsletter" in s.schedule_exclude_channels_set()
-    assert "IG Nico" in s.schedule_exclude_channels_set()
+    assert "IG Nico" not in s.schedule_exclude_channels_set()
+    assert s.metricool_ig_nico_blog_id == "7412927"
 
 
 def test_norm_channel_case_and_nbsp():

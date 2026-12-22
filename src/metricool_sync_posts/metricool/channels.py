@@ -99,12 +99,16 @@ def label_is_youtube_short(label: str) -> bool:
     return False
 
 
-def _is_ig_nico(label: str) -> bool:
+def label_is_ig_nico(label: str) -> bool:
     folded = _fold_label(label)
     if folded == "ig nico" or _compact_label(label) == "ignico":
         return True
-    # A joined display string still skips the row when IG Nico is one of the values.
+    # A joined display string still names IG Nico when it is one of the values.
     return re.search(r"\big nico\b", folded) is not None
+
+
+def _is_ig_nico(label: str) -> bool:
+    return label_is_ig_nico(label)
 
 
 def _is_newsletter(label: str) -> bool:
@@ -133,14 +137,32 @@ def canal_labels(row: object) -> list[str]:
         return [str(item).strip() for item in raw if str(item).strip()]
     channel = getattr(row, "channel", None)
     if channel and str(channel).strip():
-        return [str(channel).strip()]
+        text = str(channel).strip()
+        # Joined multi-select display ("IG Nico, Instagram") must stay split
+        # so mixed-brand rows are not treated as a single IG Nico label.
+        if "," in text:
+            return [part.strip() for part in text.split(",") if part.strip()]
+        return [text]
     return []
 
 
-def map_canal_label(label: str) -> str | None:
-    """One Canal value → one Metricool network. LinkedIn/Newsletter/IG Nico → None."""
+def label_is_colombia_tech_channel(label: str) -> bool:
+    """True for Canal values that publish on the Colombia Tech blog."""
     if not label or _is_ig_nico(label) or _is_newsletter(label) or _is_linkedin_only(label):
+        return False
+    network = map_canal_label(label)
+    return network in {"instagram", "tiktok", "youtube"}
+
+
+def map_canal_label(label: str) -> str | None:
+    """One Canal value → one Metricool network. LinkedIn/Newsletter → None.
+
+    ``IG Nico`` is Instagram on Nicolás's brand, not a Colombia Tech channel.
+    """
+    if not label or _is_newsletter(label) or _is_linkedin_only(label):
         return None
+    if _is_ig_nico(label):
+        return "instagram"
     explicit = explicit_canal_network(label)
     if explicit:
         return explicit
@@ -168,6 +190,8 @@ class CanalPlan:
     skip_nico: bool
     unrecognized: tuple[str, ...]
     dropped: tuple[str, ...] = ()
+    mixed_brands: bool = False
+    ig_nico: bool = False
 
 
 def plan_canals(
@@ -180,13 +204,19 @@ def plan_canals(
 
     Labels that are not a connected network (Luma, WhatsApp, Newsletter,
     LinkedIn, an unknown name, Facebook when the brand has no page) are
-    dropped. They do not block the row. IG Nico still skips the whole row.
-    ``connected`` defaults to Instagram, TikTok, and YouTube.
+    dropped. They do not block the row. A row that names both IG Nico and a
+    Colombia Tech channel is mixed and must not be published to either blog.
+    ``IG Nico`` alone maps to Instagram. ``connected`` defaults to Instagram,
+    TikTok, and YouTube.
     """
+    has_nico = any(_is_ig_nico(label) for label in labels)
+    has_ct = any(label_is_colombia_tech_channel(label) for label in labels)
+    if has_nico and has_ct:
+        return CanalPlan((), False, True, (), (), True, True)
     allowed = connected if connected is not None else FALLBACK_CONNECTED_NETWORKS
+    if has_nico:
+        allowed = frozenset({"instagram"})
     allowed = frozenset(net for net in allowed if net not in NEVER_SCHEDULE_NETWORKS)
-    if any(_is_ig_nico(label) for label in labels):
-        return CanalPlan((), False, True, (), ())
     networks: list[str] = []
     youtube_short = False
     dropped: list[str] = []
@@ -206,4 +236,12 @@ def plan_canals(
             networks.append(network)
         if network == "youtube" and label_is_youtube_short(label):
             youtube_short = True
-    return CanalPlan(tuple(networks), youtube_short, False, tuple(dropped), tuple(dropped))
+    return CanalPlan(
+        tuple(networks),
+        youtube_short,
+        False,
+        tuple(dropped),
+        tuple(dropped),
+        False,
+        has_nico,
+    )

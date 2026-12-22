@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
 
 _ERROR_BODY_LIMIT = 2048
 
-# Nicolás and María José brands. This pipeline only talks to Colombia Tech.
+# María José (7255578) and Nicolás Cruz LinkedIn (7272512). Never publish there.
+# IG Nico Instagram is 7412927 and is allowed when configured.
 FORBIDDEN_BLOG_IDS = frozenset({"7255578", "7272512"})
 
 
@@ -75,14 +76,18 @@ def _block_type(body: dict[str, Any], key: str) -> str | None:
 
 
 class MetricoolClient:
-    def __init__(self, settings: Settings) -> None:
-        blog_id = str(settings.metricool_blog_id).strip()
-        if blog_id in FORBIDDEN_BLOG_IDS:
+    def __init__(self, settings: Settings, *, blog_id: str | None = None) -> None:
+        resolved = str(blog_id if blog_id is not None else settings.metricool_blog_id).strip()
+        if not resolved:
+            raise RuntimeError("Refusing empty Metricool blogId.")
+        if resolved in FORBIDDEN_BLOG_IDS:
             raise RuntimeError(
-                f"Refusing Metricool blogId {blog_id}. "
-                "This pipeline only uses Colombia Tech (5822365)."
+                f"Refusing Metricool blogId {resolved}. "
+                "This pipeline only uses Colombia Tech (5822365) and IG Nico (7412927). "
+                "Do not use 7255578 or 7272512."
             )
         self._s = settings
+        self.blog_id = resolved
         self._http = httpx.Client(
             base_url=settings.metricool_base_url.rstrip("/"),
             headers={
@@ -95,7 +100,7 @@ class MetricoolClient:
     def _params(self) -> dict[str, str]:
         return {
             "userId": self._s.metricool_user_id,
-            "blogId": self._s.metricool_blog_id,
+            "blogId": self.blog_id,
         }
 
     def get_simple_profiles(self) -> list[dict[str, Any]]:

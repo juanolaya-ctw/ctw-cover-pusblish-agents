@@ -12,6 +12,7 @@ from notion_client import Client
 from notion_client.errors import APIResponseError
 
 from metricool_sync_posts.config import load_settings
+from metricool_sync_posts.metricool.brands import configured_ig_nico_blog_id
 from metricool_sync_posts.metricool.client import FORBIDDEN_BLOG_IDS
 from metricool_sync_posts.timeutil import iso_metricool, now_in
 
@@ -64,6 +65,28 @@ def _check_placeholders(settings) -> bool:
             "Colombia Tech is 5822365; do not use 7255578 or 7272512."
         )
         ok = False
+    nico_blog = configured_ig_nico_blog_id(settings)
+    if nico_blog and nico_blog in FORBIDDEN_BLOG_IDS:
+        _fail(
+            f"METRICOOL_IG_NICO_BLOG_ID {nico_blog} is another brand. "
+            "IG Nico is 7412927; do not use 7255578 or 7272512."
+        )
+        ok = False
+    if nico_blog and nico_blog == str(settings.metricool_blog_id).strip():
+        _fail(
+            "METRICOOL_IG_NICO_BLOG_ID must not match METRICOOL_BLOG_ID. "
+            "Colombia Tech is 5822365 and IG Nico is 7412927."
+        )
+        ok = False
+    start = str(getattr(settings, "ig_nico_start_date", "") or "").strip()
+    if start:
+        try:
+            from datetime import date as _date
+
+            _date.fromisoformat(start)
+        except ValueError:
+            _fail(f"IG_NICO_START_DATE {start!r} must be YYYY-MM-DD.")
+            ok = False
     return ok
 
 
@@ -109,13 +132,14 @@ def _ping_notion_database(token: str, database_id: str) -> bool:
         return False
 
 
-def _ping_metricool(settings) -> bool:
+def _ping_metricool(settings, blog_id: str | None = None) -> bool:
     now = now_in(settings.timezone)
     from_dt = now - timedelta(days=1)
     to_dt = now + timedelta(days=1)
+    target_blog = str(blog_id or settings.metricool_blog_id)
     params = {
         "userId": settings.metricool_user_id,
-        "blogId": settings.metricool_blog_id,
+        "blogId": target_blog,
         "start": iso_metricool(from_dt),
         "end": iso_metricool(to_dt),
         "timezone": settings.metricool_timezone,
@@ -134,7 +158,7 @@ def _ping_metricool(settings) -> bool:
             if resp.status_code == 401:
                 _fail(
                     "Metricool 401 — check METRICOOL_USER_TOKEN, METRICOOL_USER_ID, and "
-                    f"METRICOOL_BLOG_ID={settings.metricool_blog_id}."
+                    f"blogId={target_blog}."
                 )
                 return False
             resp.raise_for_status()
@@ -146,7 +170,7 @@ def _ping_metricool(settings) -> bool:
                         count = len(data[key])
                         break
             _ok(
-                f"Metricool scheduler API — blogId {settings.metricool_blog_id}, "
+                f"Metricool scheduler API — blogId {target_blog}, "
                 f"sample window returned {count} post(s)"
             )
             return True
@@ -180,6 +204,9 @@ def main() -> None:
     all_ok = _ping_notion(settings.notion_token) and all_ok
     all_ok = _ping_notion_database(settings.notion_token, settings.notion_database_id) and all_ok
     all_ok = _ping_metricool(settings) and all_ok
+    nico_blog = configured_ig_nico_blog_id(settings)
+    if nico_blog:
+        all_ok = _ping_metricool(settings, blog_id=nico_blog) and all_ok
     sys.exit(0 if all_ok else 1)
 
 
