@@ -11,6 +11,11 @@ from zoneinfo import ZoneInfo
 from metricool_sync_posts.build_info import build_label
 from metricool_sync_posts.config import Settings
 from metricool_sync_posts.cover.reel import resolve_instagram_reel_cover
+from metricool_sync_posts.jobs.brand_runtime import (
+    close_brand_runtimes,
+    load_brand_posts,
+    open_brand_runtimes,
+)
 from metricool_sync_posts.jobs.common import (
     caption_for_row,
     caption_has_placeholder,
@@ -41,6 +46,14 @@ from metricool_sync_posts.media.final_file import (
     invalid_archivo_final_message,
 )
 from metricool_sync_posts.media.resolve import prepare_media_urls_for_metricool
+from metricool_sync_posts.metricool.brands import (
+    COLOMBIA_TECH_KEY,
+    IG_NICO_KEY,
+    MIXED_KEY,
+    classify_row_brand,
+    configured_ig_nico_blog_id,
+    ig_nico_before_cutoff,
+)
 from metricool_sync_posts.metricool.channels import canal_labels, normalize_channel, plan_canals
 from metricool_sync_posts.metricool.client import MetricoolClient
 from metricool_sync_posts.metricool.matching import (
@@ -62,7 +75,6 @@ from metricool_sync_posts.metricool.matching import (
     split_stored_refs,
     tiktok_manual_publish,
 )
-from metricool_sync_posts.metricool.profiles import load_connected_networks
 from metricool_sync_posts.notion.body_copy import resolve_row_copy
 from metricool_sync_posts.notion.client import NotionRepository
 from metricool_sync_posts.slack.dedupe import DedupeStore
@@ -77,8 +89,8 @@ from metricool_sync_posts.timeutil import (
 
 logger = logging.getLogger(__name__)
 
-# Business rules, not just defaults: Newsletter stays manual, IG Nico is another brand.
-_ALWAYS_EXCLUDED = frozenset({"Newsletter", "IG Nico"})
+# Business rules, not just defaults: Newsletter stays manual. LinkedIn is excluded later.
+_ALWAYS_EXCLUDED = frozenset({"Newsletter"})
 
 # Spanish explanation of each skip reason, used by the expiry alert to name
 # the blocker that kept the piece from being scheduled in time.
@@ -101,6 +113,7 @@ REASON_LABELS_ES: dict[str, str] = {
     "dropbox_file_not_found": "el archivo no existe en la carpeta compartida de Dropbox",
     "miniatura_not_a_post": "es una miniatura, no un post",
     "schedule_error": "error de Metricool al programar",
+    "mixed_brand_channels": "la fila mezcla IG Nico con un canal de Colombia Tech",
 }
 
 
@@ -157,10 +170,10 @@ def _fmt_local(dt: datetime) -> str:
     return dt.strftime("%d/%m %I:%M %p").lower().replace("am", "a. m.").replace("pm", "p. m.")
 
 
-def _skip_expired(ctx: dict, guard: ScheduleGuard, row, pub: datetime) -> None:
+def _skip_expired(ctx: dict, guard: ScheduleGuard, row, pub: datetime, blog_id: str) -> None:
     """Alert the past slot and drop any claim so a new future time can schedule."""
     if not ctx["dry"]:
-        guard.release(ctx["settings"].metricool_blog_id, row.page_id)
+        guard.release(blog_id, row.page_id)
     _alert(ctx, row, "past_publication_date", _expired_text(ctx, row, pub))
 
 
@@ -243,12 +256,21 @@ def _row_excluded(channel: str | None, exclude: frozenset[str]) -> bool:
     return _channel_is_excluded(channel, exclude) or _is_linkedin_only_canal(channel)
 
 
-def _row_should_drop(row, exclude: frozenset[str]) -> bool:
-    """IG Nico skips the whole row before media. Other Canal values stay for the loop."""
+def _row_excluded_by_channel(row, exclude: frozenset[str]) -> bool:
+    """True when every Canal value is in the exclude set (CLI / env)."""
     labels = canal_labels(row)
     if not labels:
-        return False
-    return plan_canals(labels, exclude=exclude).skip_nico
+        return _row_excluded(getattr(row, "channel", None), exclude)
+    return all(_channel_is_excluded(label, exclude) for label in labels)
+
+
+def _mixed_brand_message(row) -> str:
+    labels = canal_labels(row)
+    named = ", ".join(labels) if labels else (getattr(row, "channel", None) or "?")
+    return (
+        f'no se programó: "Canal" mezcla IG Nico con un canal de Colombia Tech ({named}). '
+        "Deja IG Nico en su propia fila; no se publica en ninguna de las dos marcas."
+    )
 
 
 def _as_post_list(raw: object) -> list[dict]:
@@ -397,11 +419,14 @@ def _claim_linked_posts(
     exclude: frozenset[str],
     tz_name: str,
     connected: frozenset[str],
+    brand_key: str | None = None,
 ) -> dict[str, str]:
     """Metricool uuid/id → Notion page that already owns that post."""
     claimed: dict[str, str] = {}
     for linked in linked_rows:
         if linked.page_id in approved_ids:
+            continue
+        if brand_key is not None and classify_row_brand(linked) != brand_key:
             continue
         try:
             caption = caption_for_row(notion, linked)
@@ -410,8 +435,10 @@ def _claim_linked_posts(
             continue
         if not caption:
             continue
+        if classify_row_brand(linked) == MIXED_KEY:
+            continue
         plan = plan_canals(canal_labels(linked), exclude=exclude, connected=connected)
-        if plan.skip_nico or not plan.networks:
+        if plan.mixed_brands or plan.skip_nico or not plan.networks:
             continue
         hits = find_duplicate_candidates(
             existing_posts,
@@ -581,13 +608,12 @@ def run_schedule(
     logger.info("metricool_sync_posts build: %s", build_label())
 
     notion = NotionRepository(settings)
-    metricool = MetricoolClient(settings)
+    runtimes = open_brand_runtimes(settings, client_cls=MetricoolClient)
     dedupe = DedupeStore(
         path=settings.slack_dedupe_file,
         ttl_seconds=settings.slack_dedupe_hours * 3600,
     )
     settings.ensure_data_dirs()
-    connected = load_connected_networks(metricool, settings.metricool_blog_id)
 
     digest = SlackDigest(
         webhook_url=settings.slack_webhook_url,
@@ -613,7 +639,7 @@ def run_schedule(
     if target_page:
         rows = [r for r in rows if str(UUID(r.page_id)) == target_page]
         if len(rows) != 1:
-            metricool.close()
+            close_brand_runtimes(runtimes)
             raise ValueError("--only-page-id must match exactly one approved row in the window")
     if only_publication_date is not None:
         tz = settings.timezone
@@ -623,26 +649,52 @@ def run_schedule(
         | (exclude_channels or frozenset())
         | _ALWAYS_EXCLUDED
     )
-    if exclude:
-        before = len(rows)
-        kept = []
-        dropped: list[str] = []
-        for r in rows:
-            if _row_should_drop(r, exclude):
-                dropped.append(f"{(r.channel or '').strip() or '?'}:{r.page_id[:8]}")
+    nico_enabled = configured_ig_nico_blog_id(settings) is not None
+    before = len(rows)
+    kept = []
+    dropped: list[str] = []
+    mixed_rows = []
+    for r in rows:
+        brand_key = classify_row_brand(r)
+        if brand_key == MIXED_KEY:
+            mixed_rows.append(r)
+            dropped.append(f"mixed:{(r.channel or '').strip() or '?'}:{r.page_id[:8]}")
+            continue
+        if brand_key == IG_NICO_KEY:
+            if not nico_enabled or IG_NICO_KEY not in runtimes:
+                dropped.append(f"ig-nico-disabled:{r.page_id[:8]}")
+                logger.info("Skip %s: IG Nico blog is not configured", r.page_id)
                 continue
-            kept.append(r)
-        rows = kept
+            if _row_excluded_by_channel(r, exclude) or _channel_is_excluded("IG Nico", exclude):
+                dropped.append(f"IG Nico:{r.page_id[:8]}")
+                continue
+            if ig_nico_before_cutoff(r, settings):
+                dropped.append(f"ig-nico-cutoff:{r.page_id[:8]}")
+                logger.info(
+                    "Skip %s: IG Nico Publicación is before %s",
+                    r.page_id,
+                    settings.ig_nico_start_date,
+                )
+                continue
+        elif exclude and _row_excluded_by_channel(r, exclude):
+            dropped.append(f"{(r.channel or '').strip() or '?'}:{r.page_id[:8]}")
+            continue
+        kept.append(r)
+    rows = kept
+    if dropped or mixed_rows:
         logger.info(
-            "Excluded channels filter: %s — dropped %s/%s before media (%s); remaining %s",
-            sorted(exclude),
+            "Brand/channel filter: dropped %s/%s before media (%s); remaining %s",
             len(dropped),
             before,
             dropped,
             len(rows),
         )
+    for mixed in mixed_rows:
+        stats["skipped"] += 1
+        logger.warning("Skip %s: mixed IG Nico and Colombia Tech channels", mixed.page_id)
+        _alert(ctx, mixed, "mixed_brand_channels", _mixed_brand_message(mixed))
     if target_page and len(rows) != 1:
-        metricool.close()
+        close_brand_runtimes(runtimes)
         raise ValueError("--only-page-id row does not meet date/channel filters")
     rows.sort(
         key=lambda r: (
@@ -668,39 +720,51 @@ def run_schedule(
     else:
         cap = settings.schedule_max_per_run
 
-    existing_posts: list[dict] = []
-    posts_loaded = False
-    try:
-        raw_posts = metricool.get_scheduled_posts(
-            week_start - timedelta(days=7),
-            week_end + timedelta(days=7),
-            extended_range=True,
-        )
-    except Exception:
-        if rows:
-            logger.exception("Metricool duplicate lookup failed; not creating posts this run")
+    post_window_start = week_start - timedelta(days=7)
+    post_window_end = week_end + timedelta(days=7)
+    needed_keys = {classify_row_brand(row) for row in rows} | {COLOMBIA_TECH_KEY}
+    if nico_enabled:
+        needed_keys.add(IG_NICO_KEY)
+    lookup_failed_keys: set[str] = set()
+    for key, runtime in runtimes.items():
+        if key not in needed_keys:
+            continue
+        loaded = load_brand_posts(runtime, post_window_start, post_window_end)
+        if not loaded:
+            lookup_failed_keys.add(key)
             stats["errors"] += 1
-            metricool.close()
-            return stats
-        logger.exception("Metricool lookup failed; Programado alerts skipped this run")
-    else:
-        existing_posts = _as_post_list(raw_posts)
-        posts_loaded = True
-        logger.info("Loaded %s Metricool posts for duplicate check", len(existing_posts))
+
+    if lookup_failed_keys:
+        logger.error(
+            "Metricool duplicate lookup failed for %s; those brands will not create posts",
+            sorted(lookup_failed_keys),
+        )
 
     linked_rows = _linked_rows(
         notion, week_start - timedelta(days=7), week_end + timedelta(days=7)
     )
-    claimed = _claim_linked_posts(
-        notion=notion,
-        linked_rows=linked_rows,
-        approved_ids={row.page_id for row in rows},
-        existing_posts=existing_posts,
-        exclude=exclude,
-        tz_name=settings.timezone,
-        connected=connected,
-    )
-    if posts_loaded:
+    approved_ids = {row.page_id for row in rows}
+    for key, runtime in runtimes.items():
+        if not runtime.posts_loaded:
+            continue
+        runtime.claimed = _claim_linked_posts(
+            notion=notion,
+            linked_rows=linked_rows,
+            approved_ids=approved_ids,
+            existing_posts=runtime.posts,
+            exclude=exclude,
+            tz_name=settings.timezone,
+            connected=runtime.connected,
+            brand_key=key,
+        )
+        brand_linked = [
+            linked
+            for linked in linked_rows
+            if classify_row_brand(linked) == key
+            and not (
+                key == IG_NICO_KEY and ig_nico_before_cutoff(linked, settings)
+            )
+        ]
         # Programado with no Metricool post, and manual Reels missing a cover.
         # Estado is not changed here and the Metricool post is not edited.
         review_programado_gaps(
@@ -709,26 +773,40 @@ def run_schedule(
             dedupe=dedupe,
             digest=digest,
             guard=guard,
-            rows=linked_rows,
-            posts=existing_posts,
+            rows=brand_linked,
+            posts=runtime.posts,
             window_start=week_start,
             window_end=week_end,
             dry=dry,
+            blog_id=runtime.brand.blog_id,
         )
-    if claimed:
-        logger.info("Metricool posts already claimed by other Notion rows: %s", sorted(claimed))
-
-    # Pieces this run has already accepted. A later row conflicts only when it
-    # shares one of these format groups inside the 15-minute window.
-    taken_slots: list[dict] = []
+        if runtime.claimed:
+            logger.info(
+                "Metricool posts already claimed by other Notion rows on %s: %s",
+                runtime.brand.name,
+                sorted(runtime.claimed),
+            )
 
     for row in rows:
         try:
+            brand_key = classify_row_brand(row)
+            runtime = runtimes.get(brand_key)
+            if runtime is None or not runtime.posts_loaded:
+                stats["skipped"] += 1
+                logger.warning("Skip %s: no Metricool runtime for brand %s", row.page_id, brand_key)
+                continue
+            metricool = runtime.client
+            existing_posts = runtime.posts
+            connected = runtime.connected
+            claimed = runtime.claimed
+            taken_slots = runtime.taken_slots
+            blog_id = runtime.brand.blog_id
             labels = canal_labels(row)
             plan = plan_canals(labels, exclude=exclude, connected=connected)
-            if plan.skip_nico:
+            if plan.mixed_brands or plan.skip_nico:
                 stats["skipped"] += 1
-                logger.warning("Skip %s: IG Nico is not scheduled", row.page_id)
+                logger.warning("Skip %s: mixed IG Nico and Colombia Tech channels", row.page_id)
+                _alert(ctx, row, "mixed_brand_channels", _mixed_brand_message(row))
                 continue
             if plan.dropped:
                 logger.info(
@@ -744,10 +822,16 @@ def run_schedule(
                     list(plan.dropped) or labels or None,
                 )
                 if labels:
-                    detail = (
-                        f'"Canal" dice {", ".join(labels)}, pero ninguna de esas redes se '
-                        "programa desde aquí (solo IG colombiatechoficial, TikTok y YouTube)."
-                    )
+                    if brand_key == IG_NICO_KEY:
+                        detail = (
+                            f'"Canal" dice {", ".join(labels)}, pero IG Nico solo se programa '
+                            "en Instagram (@nicolascruzf)."
+                        )
+                    else:
+                        detail = (
+                            f'"Canal" dice {", ".join(labels)}, pero ninguna de esas redes se '
+                            "programa desde aquí (solo IG colombiatechoficial, TikTok y YouTube)."
+                        )
                 else:
                     detail = '"Canal" está vacío, así que no sé a qué red mandarla.'
                 _alert(
@@ -857,6 +941,7 @@ def run_schedule(
                         row=row,
                         posts=hits,
                         dry=dry,
+                        blog_id=blog_id,
                     )
                     for hit in hits:
                         _remember_claim(claimed, hit, row.page_id)
@@ -915,6 +1000,7 @@ def run_schedule(
                         row=row,
                         posts=hits,
                         dry=dry,
+                        blog_id=blog_id,
                     )
                     continue
                 if len(hits) == 1 and not completing_split:
@@ -962,7 +1048,7 @@ def run_schedule(
                         row.page_id,
                         pub,
                     )
-                    _skip_expired(ctx, guard, row, pub)
+                    _skip_expired(ctx, guard, row, pub, blog_id)
                     continue
                 groups = publication_format_groups(
                     networks,
@@ -1106,7 +1192,7 @@ def run_schedule(
                     row.page_id,
                     pub,
                 )
-                _skip_expired(ctx, guard, row, pub)
+                _skip_expired(ctx, guard, row, pub, blog_id)
                 continue
             if resolved.skip_reason:
                 stats["skipped"] += 1
@@ -1163,7 +1249,7 @@ def run_schedule(
             if (
                 not dry
                 and not completing_split
-                and guard.blocks(settings.metricool_blog_id, row.page_id, pub)
+                and guard.blocks(blog_id, row.page_id, pub)
             ):
                 stats["skipped"] += 1
                 logger.warning(
@@ -1321,7 +1407,7 @@ def run_schedule(
                 # already exists, and creates only the missing network.
                 # A different Publicación replaces the claim so a new future
                 # time is not stuck on the attempt that already expired.
-                reserved = guard.reserve(settings.metricool_blog_id, row.page_id, pub)
+                reserved = guard.reserve(blog_id, row.page_id, pub)
                 if not reserved and not completing_split:
                     stats["skipped"] += 1
                     continue
@@ -1366,7 +1452,7 @@ def run_schedule(
                 f"error al programar en Metricool; Notion sigue en Aprobado. Detalle: {exc}",
             )
 
-    metricool.close()
+    close_brand_runtimes(runtimes)
     if not dry:
         digest.flush()
     return stats

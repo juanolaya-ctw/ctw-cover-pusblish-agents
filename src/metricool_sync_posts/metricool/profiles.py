@@ -74,24 +74,30 @@ def publishable_networks(connected: frozenset[str]) -> frozenset[str]:
     return frozenset(net for net in connected if net not in NEVER_SCHEDULE_NETWORKS)
 
 
-def load_connected_networks(metricool, blog_id: str) -> frozenset[str]:
+def load_connected_networks(
+    metricool,
+    blog_id: str,
+    *,
+    fallback: frozenset[str] | None = None,
+) -> frozenset[str]:
     """Networks to schedule for this run.
 
     Reads ``GET /admin/simpleProfiles`` and keeps the profile for
     ``blog_id``. LinkedIn is removed even when ``linkedinCompany`` is set.
-    Any failure uses Instagram, TikTok, and YouTube.
+    Any failure uses ``fallback`` (Colombia Tech: Instagram, TikTok, YouTube).
     """
     blog_id = str(blog_id).strip()
+    fallback_networks = fallback if fallback is not None else FALLBACK_CONNECTED_NETWORKS
     try:
         raw = metricool.get_simple_profiles()
     except Exception:
         logger.warning(
             "simpleProfiles failed for blog %s; using %s",
             blog_id,
-            sorted(FALLBACK_CONNECTED_NETWORKS),
+            sorted(fallback_networks),
             exc_info=True,
         )
-        return FALLBACK_CONNECTED_NETWORKS
+        return fallback_networks
 
     profiles: list[dict[str, Any]] | None
     if isinstance(raw, list):
@@ -110,18 +116,18 @@ def load_connected_networks(metricool, blog_id: str) -> frozenset[str]:
         logger.warning(
             "simpleProfiles returned no profiles for blog %s; using %s",
             blog_id,
-            sorted(FALLBACK_CONNECTED_NETWORKS),
+            sorted(fallback_networks),
         )
-        return FALLBACK_CONNECTED_NETWORKS
+        return fallback_networks
 
     profile = select_brand_profile(profiles, blog_id)
     if profile is None:
         logger.warning(
             "Blog %s was not in simpleProfiles; using %s",
             blog_id,
-            sorted(FALLBACK_CONNECTED_NETWORKS),
+            sorted(fallback_networks),
         )
-        return FALLBACK_CONNECTED_NETWORKS
+        return fallback_networks
 
     connected = connected_networks_from_profile(profile)
     publishable = publishable_networks(connected)
@@ -129,9 +135,9 @@ def load_connected_networks(metricool, blog_id: str) -> frozenset[str]:
         logger.warning(
             "Blog %s has no publishable network in simpleProfiles; using %s",
             blog_id,
-            sorted(FALLBACK_CONNECTED_NETWORKS),
+            sorted(fallback_networks),
         )
-        return FALLBACK_CONNECTED_NETWORKS
+        return fallback_networks
     logger.info(
         "Metricool blog %s connected networks: %s; scheduling %s",
         blog_id,

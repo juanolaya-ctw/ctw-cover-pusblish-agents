@@ -252,8 +252,9 @@ def test_ig_nico_still_skips_the_whole_row(tmp_path):
     metricool.create_scheduled_post.assert_not_called()
     media.assert_not_called()
     notion.set_status.assert_not_called()
-    assert slack.call_args is None
+    assert slack.call_args.kwargs["reason"] == "mixed_brand_channels"
     assert plan_canals(["IG Nico", "Canal Ig"]).skip_nico is True
+    assert plan_canals(["IG Nico", "Canal Ig"]).mixed_brands is True
 
 
 def test_network_missing_on_the_brand_is_dropped(tmp_path, caplog):

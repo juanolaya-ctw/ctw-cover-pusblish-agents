@@ -5,12 +5,23 @@ from __future__ import annotations
 import logging
 
 from metricool_sync_posts.config import Settings
+from metricool_sync_posts.jobs.brand_runtime import (
+    close_brand_runtimes,
+    load_brand_posts,
+    open_brand_runtimes,
+)
 from metricool_sync_posts.jobs.common import (
     caption_for_row,
     metricool_fetch_window_for_sync,
     publication_dt,
 )
 from metricool_sync_posts.jobs.content_types import merge_publication_date
+from metricool_sync_posts.metricool.brands import (
+    IG_NICO_KEY,
+    MIXED_KEY,
+    classify_row_brand,
+    ig_nico_before_cutoff,
+)
 from metricool_sync_posts.metricool.client import MetricoolClient
 from metricool_sync_posts.metricool.matching import (
     find_sync_match,
@@ -44,7 +55,7 @@ def run_sync_dates(*, settings: Settings, dry_run: bool | None = None) -> dict[s
     stats = {"queried": 0, "updated": 0, "skipped": 0, "errors": 0}
 
     notion = NotionRepository(settings)
-    metricool = MetricoolClient(settings)
+    runtimes = open_brand_runtimes(settings, client_cls=MetricoolClient)
 
     now = now_in(settings.timezone)
     win_start, win_end = publication_window(
@@ -56,10 +67,38 @@ def run_sync_dates(*, settings: Settings, dry_run: bool | None = None) -> dict[s
     stats["queried"] = len(rows)
 
     mc_start, mc_end = metricool_fetch_window_for_sync(settings)
-    mc_posts = metricool.get_scheduled_posts(mc_start, mc_end, extended_range=True)
+    for runtime in runtimes.values():
+        load_brand_posts(runtime, mc_start, mc_end)
 
     for row in rows:
         try:
+            brand_key = classify_row_brand(row)
+            if brand_key == MIXED_KEY:
+                stats["skipped"] += 1
+                logger.warning(
+                    "Skip date sync %s: mixed IG Nico and Colombia Tech channels",
+                    row.page_id,
+                )
+                continue
+            if brand_key == IG_NICO_KEY and ig_nico_before_cutoff(row, settings):
+                stats["skipped"] += 1
+                logger.info(
+                    "Skip date sync %s: IG Nico Publicación is before %s",
+                    row.page_id,
+                    settings.ig_nico_start_date,
+                )
+                continue
+            runtime = runtimes.get(brand_key)
+            if runtime is None or not runtime.posts_loaded:
+                stats["skipped"] += 1
+                logger.warning(
+                    "Skip date sync %s: no Metricool posts for brand %s",
+                    row.page_id,
+                    brand_key,
+                )
+                continue
+            mc_posts = runtime.posts
+            metricool = runtime.client
             pub = publication_dt(row, settings.timezone)
             if pub is None:
                 stats["skipped"] += 1
@@ -118,5 +157,5 @@ def run_sync_dates(*, settings: Settings, dry_run: bool | None = None) -> dict[s
             stats["errors"] += 1
             logger.exception("sync_dates failed for %s: %s", row.page_id, exc)
 
-    metricool.close()
+    close_brand_runtimes(runtimes)
     return stats

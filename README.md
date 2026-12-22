@@ -4,7 +4,7 @@ Repositorio: [juanolaya-ctw/ctw-cover-pusblish-agents](https://github.com/juanol
 
 Automatización **sin costo de LLM** para la Parrilla de Contenido (Notion → Metricool → redes). Tres jobs independientes invocables por cron o manualmente.
 
-Marca de referencia: **Colombia Tech** (`METRICOOL_BLOG_ID=5822365`, zona `America/Bogota`).
+Marcas: **Colombia Tech** (`METRICOOL_BLOG_ID=5822365`, Instagram/TikTok/YouTube) e **IG Nico** (`METRICOOL_IG_NICO_BLOG_ID=7412927`, Instagram `@nicolascruzf`). Ambas usan el mismo `METRICOOL_USER_TOKEN` y `METRICOOL_USER_ID`. Zona `America/Bogota`.
 
 ## Requisitos
 
@@ -65,7 +65,7 @@ Cada job acepta `--dry-run`.
 # Ejemplos
 notion-aprobado-metricool --dry-run
 notion-aprobado-metricool --enable          # ignora ENABLE_SCHEDULE=false una vez
-notion-aprobado-metricool --enable --only-date 2026-10-06 --exclude-channel "IG Nico"
+notion-aprobado-metricool --enable --only-date 2026-10-06 --exclude-channel "Newsletter"
 notion-publicado-metricool --dry-run
 notion-sync-fechas-metricool --dry-run
 ```
@@ -104,8 +104,9 @@ Ver [.env.example](.env.example). Principales:
 
 - `NOTION_TOKEN`, `NOTION_DATABASE_ID`
 - `METRICOOL_USER_TOKEN`, `METRICOOL_USER_ID`, `METRICOOL_BLOG_ID`
+- `METRICOOL_IG_NICO_BLOG_ID` (default `7412927`; vacío desactiva IG Nico), `IG_NICO_START_DATE` (default `2026-12-22`)
 - `ENABLE_SCHEDULE=false` (usa `--enable` para un run; o `true` en cron)
-- `SCHEDULE_EXCLUDE_CHANNELS=Newsletter,IG Nico`. Al empezar, el schedule lee `GET /admin/simpleProfiles` del blog `5822365` y solo publica en redes conectadas. Si esa lectura falla, usa Instagram, TikTok y YouTube. `Canal Ig` es el feed de Instagram (`colombiatechoficial`), mapeado por el nombre completo. LinkedIn se ignora aunque `linkedinCompany` esté conectado. `fbBusinessId` es el id de negocio de Instagram, no una página de Facebook. Luma, WhatsApp, Comunidades, Terceros, Mailing, Content hub- web, GovTech web, Newsletter y cualquier LinkedIn se quitan de la fila y se registran; no bloquean el resto. Si no queda ninguna red conectada, la fila se omite con `no_connected_network`. IG Nico sigue omitiendo la fila entera. `Youtube Shorts` sale como YouTube short. No usar los blogs `7255578` ni `7272512`.
+- `SCHEDULE_EXCLUDE_CHANNELS=Newsletter`. Al empezar, cada job abre un cliente Metricool por marca y lee `GET /admin/simpleProfiles` de ese blog. Colombia Tech (`5822365`) publica Instagram, TikTok y YouTube. IG Nico (`7412927`) publica solo Instagram. Si esa lectura falla, Colombia Tech usa Instagram, TikTok y YouTube; IG Nico usa Instagram. `Canal Ig` es el feed de Instagram (`colombiatechoficial`), mapeado por el nombre completo. LinkedIn se ignora aunque `linkedinCompany` esté conectado. `fbBusinessId` es el id de negocio de Instagram, no una página de Facebook. Luma, WhatsApp, Comunidades, Terceros, Mailing, Content hub- web, GovTech web, Newsletter y cualquier LinkedIn se quitan de la fila y se registran; no bloquean el resto. Si no queda ninguna red conectada, la fila se omite con `no_connected_network`. Una fila `IG Nico` va al blog `7412927`. Si la misma fila mezcla `IG Nico` con un canal de Colombia Tech, se omite con `mixed_brand_channels` y no se publica en ninguna marca. Solo se automatizan piezas IG Nico cuya `Publicación` es el `2026-12-22` o posterior; las anteriores se omiten sin aviso de fecha vencida. `Youtube Shorts` sale como YouTube short. No usar los blogs `7255578` ni `7272512`.
 - `SCHEDULE_MAX_PER_RUN` cuenta posts creados. Una fila pasada, duplicada, sin media, de tipo Miniatura, o de un canal excluido no consume cupo.
 - Fechas de publicación ya pasadas no se mueven a «ahora + 5 min»: se omiten y, si hay Slack, se avisan. Una fecha de Notion sin hora (solo `YYYY-MM-DD`) no se programa a medianoche: se omite con `missing_time`.
 - Un 4xx/5xx de `create_scheduled_post` o `update` registra el cuerpo de Metricool (recortado a 2 KB) y la forma del request sin secretos (redes, tipo de `instagramData`/`tiktokData`/`youtubeData`, cantidad y extensiones de media, `publicationDate`). Ese mensaje entra en el aviso de Slack. `httpx` y `httpcore` quedan en WARNING para no imprimir la URL del webhook.

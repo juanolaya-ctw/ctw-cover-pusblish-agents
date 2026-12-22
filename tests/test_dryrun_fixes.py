@@ -972,7 +972,11 @@ def test_youtube_shorts_label_maps_to_youtube_short():
 
     nico = plan_canals(["IG Nico", "TikTok"])
     assert nico.skip_nico is True
+    assert nico.mixed_brands is True
     assert nico.networks == ()
+    solo = plan_canals(["IG Nico"])
+    assert solo.skip_nico is False
+    assert solo.networks == ("instagram",)
 
 
 def test_multi_canal_schedules_one_post_to_every_network(tmp_path):

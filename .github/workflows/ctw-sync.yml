@@ -26,7 +26,9 @@ jobs:
       ENABLE_SCHEDULE: 'false'
       DRY_RUN: 'true'
       REQUIRE_COVER_FOR_SCHEDULE: 'false'
-      SCHEDULE_EXCLUDE_CHANNELS: Newsletter,LinkedIn Majo,IG Nico
+      METRICOOL_IG_NICO_BLOG_ID: '7412927'
+      IG_NICO_START_DATE: '2026-12-22'
+      SCHEDULE_EXCLUDE_CHANNELS: Newsletter,LinkedIn Majo
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,7 +59,7 @@ jobs:
           pytest -q
           ruff check src tests
       - name: Schedule dry-run (no publication)
-        run: python -m metricool_sync_posts.cli.schedule --enable --dry-run --exclude-channel 'IG Nico'
+        run: python -m metricool_sync_posts.cli.schedule --enable --dry-run
       - name: Confirm published dry-run
         run: python -m metricool_sync_posts.cli.confirm_published --dry-run
       - name: Sync dates dry-run

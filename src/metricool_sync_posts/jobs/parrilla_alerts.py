@@ -187,6 +187,7 @@ def alert_manual_reels(
     row,
     posts: list[dict],
     dry: bool,
+    blog_id: str | None = None,
 ) -> None:
     """Once per post, and only when the sync has no guard row for this page.
 
@@ -194,7 +195,8 @@ def alert_manual_reels(
     means the Reel was uploaded by hand. The Metricool post is not edited.
     """
     page_id = getattr(row, "page_id", None)
-    if not page_id or guard.seen(settings.metricool_blog_id, page_id):
+    brand_blog = str(blog_id or settings.metricool_blog_id)
+    if not page_id or guard.seen(brand_blog, page_id):
         return
     for post in posts:
         if not is_instagram_reel_post(post) or post_has_cover(post):
@@ -227,10 +229,12 @@ def review_programado_gaps(
     window_start: datetime,
     window_end: datetime,
     dry: bool,
+    blog_id: str | None = None,
 ) -> None:
     """Programado rows in the schedule window with no Metricool match, plus manual reels."""
     scheduled = settings.notion_status_scheduled
     window_days = settings.publication_window_days
+    brand_blog = str(blog_id or settings.metricool_blog_id)
     for row in rows:
         page_id = getattr(row, "page_id", None)
         if not page_id:
@@ -254,6 +258,7 @@ def review_programado_gaps(
                     row=row,
                     posts=hits,
                     dry=dry,
+                    blog_id=brand_blog,
                 )
                 continue
             status = (getattr(row, "status", None) or "").strip()

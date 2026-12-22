@@ -6,6 +6,11 @@ import logging
 from datetime import timedelta
 
 from metricool_sync_posts.config import Settings
+from metricool_sync_posts.jobs.brand_runtime import (
+    close_brand_runtimes,
+    load_brand_posts,
+    open_brand_runtimes,
+)
 from metricool_sync_posts.jobs.common import (
     caption_for_row,
     metricool_fetch_window_for_confirm,
@@ -17,6 +22,12 @@ from metricool_sync_posts.jobs.parrilla_alerts import (
 )
 from metricool_sync_posts.jobs.schedule_guard import ScheduleGuard
 from metricool_sync_posts.media.expiry import due_within_24h, media_url_live, post_media_urls
+from metricool_sync_posts.metricool.brands import (
+    IG_NICO_KEY,
+    MIXED_KEY,
+    classify_row_brand,
+    ig_nico_before_cutoff,
+)
 from metricool_sync_posts.metricool.client import MetricoolClient
 from metricool_sync_posts.metricool.matching import (
     combined_post_state,
@@ -105,7 +116,7 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
     }
 
     notion = NotionRepository(settings)
-    metricool = MetricoolClient(settings)
+    runtimes = open_brand_runtimes(settings, client_cls=MetricoolClient)
     dedupe = DedupeStore(
         path=settings.slack_dedupe_file,
         ttl_seconds=settings.slack_dedupe_hours * 3600,
@@ -130,11 +141,56 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
     )
     stats["queried"] = len(rows)
 
-    mc_posts = metricool.get_scheduled_posts(win_start, win_end, extended_range=True)
-    logger.info("Loaded %s Metricool posts for matching", len(mc_posts))
+    for runtime in runtimes.values():
+        load_brand_posts(runtime, win_start, win_end)
 
     for row in rows:
         try:
+            brand_key = classify_row_brand(row)
+            if brand_key == MIXED_KEY:
+                stats["skipped"] += 1
+                logger.warning(
+                    "Skip confirm %s: mixed IG Nico and Colombia Tech channels",
+                    row.page_id,
+                )
+                title = (getattr(row, "title", None) or "").strip() or "Pieza sin nombre"
+                page = getattr(row, "url", None) or row.page_id
+                label = f"<{page}|{title}>" if getattr(row, "url", None) else title
+                notify_slack(
+                    webhook_url=settings.slack_webhook_url,
+                    channel=settings.slack_channel,
+                    dedupe=dedupe,
+                    notion_page_id=row.page_id,
+                    reason="mixed_brand_channels",
+                    message=(
+                        f"{label}: Canal mezcla IG Nico con un canal de Colombia Tech. "
+                        "No se confirma en ninguna marca; deja IG Nico en su propia fila."
+                    ),
+                    dry_run=dry,
+                    digest=digest,
+                    title=getattr(row, "title", None),
+                    url=getattr(row, "url", None),
+                )
+                continue
+            if brand_key == IG_NICO_KEY and ig_nico_before_cutoff(row, settings):
+                stats["skipped"] += 1
+                logger.info(
+                    "Skip confirm %s: IG Nico Publicación is before %s",
+                    row.page_id,
+                    settings.ig_nico_start_date,
+                )
+                continue
+            runtime = runtimes.get(brand_key)
+            if runtime is None or not runtime.posts_loaded:
+                stats["skipped"] += 1
+                logger.warning(
+                    "Skip confirm %s: no Metricool posts for brand %s",
+                    row.page_id,
+                    brand_key,
+                )
+                continue
+            mc_posts = runtime.posts
+            guard_blog = runtime.brand.blog_id
             pub = publication_dt(row, settings.timezone)
             if pub is None:
                 stats["skipped"] += 1
@@ -227,6 +283,7 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
                 row=row,
                 posts=group,
                 dry=dry,
+                blog_id=guard_blog,
             )
             state = combined_post_state(group)
             if state == "ERROR":
@@ -298,5 +355,5 @@ def run_confirm_published(*, settings: Settings, dry_run: bool | None = None) ->
 
     if not dry:
         digest.flush()
-    metricool.close()
+    close_brand_runtimes(runtimes)
     return stats

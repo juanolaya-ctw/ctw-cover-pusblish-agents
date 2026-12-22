@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     metricool_user_token: str = Field(alias="METRICOOL_USER_TOKEN")
     metricool_user_id: str = Field(alias="METRICOOL_USER_ID")
     metricool_blog_id: str = Field(default="5822365", alias="METRICOOL_BLOG_ID")
+    # IG Nico Instagram (@nicolascruzf). Blank disables the brand.
+    metricool_ig_nico_blog_id: str = Field(
+        default="7412927", alias="METRICOOL_IG_NICO_BLOG_ID"
+    )
+    ig_nico_start_date: str = Field(default="2026-12-22", alias="IG_NICO_START_DATE")
     metricool_timezone: str = Field(default="America/Bogota", alias="METRICOOL_TIMEZONE")
     metricool_base_url: str = Field(
         default="https://app.metricool.com/api", alias="METRICOOL_BASE_URL"
@@ -58,12 +63,13 @@ class Settings(BaseSettings):
     enable_schedule: bool = Field(default=False, alias="ENABLE_SCHEDULE")
     schedule_max_per_run: int = Field(default=5, alias="SCHEDULE_MAX_PER_RUN")
     schedule_exclude_channels: str = Field(
-        default="Newsletter,IG Nico",
+        default="Newsletter",
         alias="SCHEDULE_EXCLUDE_CHANNELS",
         description=(
             "Comma-separated Canal values skipped by schedule. "
-            "Newsletter and IG Nico are also hardcoded. "
-            "Any LinkedIn-only Canal is always excluded."
+            "Newsletter is also hardcoded. "
+            "Any LinkedIn-only Canal is always excluded. "
+            "IG Nico is routed to its own Metricool blog unless listed here."
         ),
     )
     notion_prop_metricool_id: str = Field(

@@ -413,3 +413,4 @@ def test_ig_nico_and_linkedin_still_excluded(tmp_path):
     stats, _n, metricool, _s, _ = _run(tmp_path, [nico, linkedin])
     metricool.create_scheduled_post.assert_not_called()
     assert stats["scheduled"] == 0
+    # Oct 2026 IG Nico rows sit before the 2026-12-22 cutoff; LinkedIn stays manual.
